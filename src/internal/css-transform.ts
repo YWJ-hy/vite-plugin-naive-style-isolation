@@ -1,5 +1,6 @@
 import type { Plugin as PostcssPlugin } from "postcss";
 import selectorParser from "postcss-selector-parser";
+import { resolveStyleContext } from "./style-language.js";
 import type { NaiveStyleIsolationAudit } from "./types.js";
 
 interface SourceText {
@@ -16,6 +17,12 @@ interface NaiveSelectorPostcssOptions {
 
 const DEFAULT_NAIVE_CLASS_PATTERN = /^n-(?!global$)(.+)$/;
 const DEFAULT_NAIVE_CLASS_LITERAL_PATTERN = /["'`]n-(?!global\b)[A-Za-z0-9_-]+/;
+// Less `@{...}` interpolation emitted into a context where Less never runs.
+// Plain CSS passes it through untouched, so the browser receives a selector
+// that can never match and the style is dropped without any error. SCSS fails
+// to compile instead, but the audit still names the real cause. Sass `#{...}`
+// is deliberately not matched: Sass reports its own undefined-variable error.
+const LESS_INTERPOLATION_PATTERN = /@\{naive-cls-prefix\}/;
 
 const uniquePush = (items: string[], item: string) => {
   if (!items.includes(item)) items.push(item);
@@ -111,12 +118,21 @@ export const assertExplicitNaiveSelectors = (sources: SourceText[], enabled: boo
   const violations: string[] = [];
   for (const { file, source } of sources) {
     const lines = source.split(/\r?\n/);
+    let lineOffset = 0;
     lines.forEach((line, index) => {
+      const offset = lineOffset;
+      lineOffset += line.length + 1;
+      const context = resolveStyleContext(file, source, { start: offset, end: offset + line.length });
       if (
         /\.n-(?!global\b)[A-Za-z0-9_-]+/.test(line) ||
         DEFAULT_NAIVE_CLASS_LITERAL_PATTERN.test(line)
       ) {
-        violations.push(`${file}:${index + 1}`);
+        violations.push(`${file}:${index + 1}${literalFixHint(context)}`);
+        return;
+      }
+      if (LESS_INTERPOLATION_PATTERN.test(line)) {
+        const hint = interpolationFixHint(context);
+        if (hint) violations.push(`${file}:${index + 1}${hint}`);
       }
     });
   }
@@ -125,4 +141,29 @@ export const assertExplicitNaiveSelectors = (sources: SourceText[], enabled: boo
       `Project source must use runtime helpers or the injected Less variable instead of literal Naive UI selectors and class tokens:\n${violations.join("\n")}`,
     );
   }
+};
+
+// Plain CSS and SCSS cannot read the injected Less variable. A Vue <style>
+// block can opt in with lang="less"; a standalone file has to become .less.
+const switchToLessHint = (context: ReturnType<typeof resolveStyleContext>) =>
+  context.inVueStyleBlock
+    ? 'add lang="less" to this <style> tag, then use .@{naive-cls-prefix}-*'
+    : "rename this file to .less, then use .@{naive-cls-prefix}-*";
+
+const literalFixHint = (context: ReturnType<typeof resolveStyleContext>) => {
+  if (!context.inStyle) return "";
+  if (context.language === "less") return " (Less: use .@{naive-cls-prefix}-*)";
+  if (context.language === "css") {
+    return ` (plain CSS cannot interpolate: ${switchToLessHint(context)})`;
+  }
+  return ` (SCSS: the plugin injects no Sass variable; ${switchToLessHint(context)})`;
+};
+
+const interpolationFixHint = (context: ReturnType<typeof resolveStyleContext>) => {
+  if (!context.inStyle || context.language === "less") return "";
+  const consequence =
+    context.language === "css"
+      ? "plain CSS cannot interpolate, so this compiles to a selector that matches nothing and the style is silently dropped"
+      : "SCSS cannot interpolate Less variables, so this fails to compile";
+  return ` (Less interpolation in a non-Less context: ${consequence}; ${switchToLessHint(context)})`;
 };

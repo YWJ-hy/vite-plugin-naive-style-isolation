@@ -108,6 +108,101 @@ describe("Naive UI selector PostCSS transform", () => {
     expect(() => assertExplicitNaiveSelectors(sources, false)).not.toThrow();
   });
 
+  it("points Less, plain CSS and SCSS sources at the fix their language supports", () => {
+    const messageOf = (file: string, source: string) => {
+      try {
+        assertExplicitNaiveSelectors([{ file, source }], true);
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return "";
+    };
+
+    expect(messageOf("src/Screen.vue", '<template><div /></template>\n<style lang="less">.n-tabs { flex: 1 }</style>'))
+      .toMatch(/src\/Screen\.vue:2 \(Less: use \.@\{naive-cls-prefix\}-\*\)/);
+    expect(messageOf("src/Screen.vue", '<template><div /></template>\n<style scoped>.n-tabs { flex: 1 }</style>'))
+      .toMatch(/src\/Screen\.vue:2 \(plain CSS cannot interpolate: add lang="less" to this <style> tag/);
+    expect(messageOf("src/Screen.vue", '<template><div /></template>\n<style lang="scss">.n-tabs { flex: 1 }</style>'))
+      .toMatch(/src\/Screen\.vue:2 \(SCSS: the plugin injects no Sass variable; add lang="less"/);
+    expect(messageOf("src/theme.css", ".n-tabs { flex: 1 }"))
+      .toMatch(/src\/theme\.css:1 \(plain CSS cannot interpolate: rename this file to \.less/);
+    expect(messageOf("src/theme.scss", ".n-tabs { flex: 1 }"))
+      .toMatch(/src\/theme\.scss:1 \(SCSS: .*rename this file to \.less/);
+    expect(messageOf("src/theme.less", ".n-tabs { flex: 1 }"))
+      .toMatch(/src\/theme\.less:1 \(Less: use \.@\{naive-cls-prefix\}-\*\)/);
+  });
+
+  it("uses the language of the specific style block a violation sits in", () => {
+    const source = [
+      '<template><div /></template>',
+      '<style>.n-tabs { flex: 1 }</style>',
+      '<style lang="less">.n-input { color: red }</style>',
+      '<style lang="scss">.n-button { color: red }</style>',
+    ].join("\n");
+
+    let message = "";
+    try {
+      assertExplicitNaiveSelectors([{ file: "src/Mixed.vue", source }], true);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+
+    expect(message).toContain("src/Mixed.vue:2 (plain CSS cannot interpolate");
+    expect(message).toContain("src/Mixed.vue:3 (Less: use");
+    expect(message).toContain("src/Mixed.vue:4 (SCSS: the plugin injects no Sass variable");
+  });
+
+  it("keeps script violations free of style hints", () => {
+    const sources = [
+      { file: "src/use-selector.ts", source: 'document.querySelector(".n-button");\n' },
+      {
+        file: "src/Component.vue",
+        source: '<template><div class="n-button" /></template>\n',
+      },
+    ];
+
+    let message = "";
+    try {
+      assertExplicitNaiveSelectors(sources, true);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+
+    expect(message.split("\n").slice(1)).toEqual(["src/use-selector.ts:1", "src/Component.vue:1"]);
+  });
+
+  it("rejects Less interpolation that lands in a context that never runs Less", () => {
+    const messageOf = (file: string, source: string) => {
+      try {
+        assertExplicitNaiveSelectors([{ file, source }], true);
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return "";
+    };
+    const brokenFix = ".batch-details-header :deep(.@{naive-cls-prefix}-tabs) {\n  flex: 1;\n}";
+
+    // The reported case: a plain CSS <style> block compiles, audits clean and
+    // ships a selector that can never match an element.
+    expect(messageOf("src/Batch.vue", `<template><div /></template>\n<style scoped>\n${brokenFix}</style>`))
+      .toMatch(/src\/Batch\.vue:3 \(Less interpolation in a non-Less context: plain CSS cannot interpolate, .*silently dropped; add lang="less" to this <style> tag/);
+    expect(messageOf("src/theme.css", brokenFix))
+      .toMatch(/src\/theme\.css:1 \(Less interpolation in a non-Less context: plain CSS cannot interpolate, .*rename this file to \.less/);
+    // SCSS rejects the syntax at compile time; the audit names the real cause.
+    expect(messageOf("src/Batch.vue", `<template><div /></template>\n<style scoped lang="scss">\n${brokenFix}</style>`))
+      .toMatch(/src\/Batch\.vue:3 \(Less interpolation in a non-Less context: SCSS cannot interpolate Less variables, so this fails to compile; add lang="less"/);
+    expect(messageOf("src/theme.scss", brokenFix))
+      .toMatch(/src\/theme\.scss:1 \(Less interpolation in a non-Less context: SCSS cannot interpolate.*rename this file to \.less/);
+
+    // Correct usages stay silent: a Less block, and a block whose language is
+    // spelled differently but still resolves to Less.
+    expect(messageOf("src/Ok.vue", `<template><div /></template>\n<style scoped lang="less">\n${brokenFix}</style>`)).toBe("");
+    expect(messageOf("src/Ok.vue", `<template><div /></template>\n<style scoped lang='LESS'>\n${brokenFix}</style>`)).toBe("");
+    expect(messageOf("src/theme.less", brokenFix)).toBe("");
+    // Sass interpolation is left to Sass, which reports undefined variables.
+    expect(messageOf("src/theme.scss", '.a :deep(.#{$naive-cls-prefix}-tabs) { flex: 1; }')).toBe("");
+  });
+
   it("rejects default Naive UI class tokens in project JavaScript DOM operations", () => {
     const sources = [
       {

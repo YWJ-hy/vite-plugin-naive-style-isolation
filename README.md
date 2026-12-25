@@ -328,6 +328,16 @@ document.querySelector(naiveSelector("button"));
 }
 ```
 
+`@{naive-cls-prefix}` 只在 Less 中生效，Vue `:deep()` 内写法相同：
+
+```less
+.batch-details-header :deep(.@{naive-cls-prefix}-tabs) {
+  flex: 1;
+}
+```
+
+`<style>` 未声明 `lang` 或声明为 `lang="scss"` 时，预处理器不会展开这个变量：plain CSS 会把 `.@{naive-cls-prefix}-tabs` 原样输出成永远匹配不到的 selector，样式静默丢失且不报错；SCSS 则编译失败。插件只向 Less 注入变量，不为 Sass 提供对应变量，因此这类 `<style>` 应改为 `lang="less"`，独立的 `.css`/`.scss` 文件应改为 `.less`。`audit` 会拦截落在非 Less 上下文中的 `@{naive-cls-prefix}`，并按所在样式块的语言给出修复方式。
+
 不要在项目源码中保留字面量 `.n-*`。Vue scoped 样式继续依赖 Vue 的 scoped 属性；未 scoped 的项目自定义 selector 会增加项目 namespace。
 
 ## 项目源码审计设计
@@ -619,7 +629,8 @@ Yarn 1 可能在版本号不变时继续使用旧 `file:` 缓存。若安装内�
 - `no root ConfigProvider found`：确认 `src` 下存在模板第一个元素为 `<n-config-provider>`（或绑定 runtime props 的封装组件）的 SFC，或在脚本中调用 `withNaiveConfigProviderProps`；
 - `root <n-config-provider> is not connected` / `the App.vue root element is neither ...`：在根元素上绑定 `withNaiveConfigProviderProps()` 的结果，见「doctor 做什么」；
 - `multiple Naive UI runtimes`：统一依赖 resolution，删除生产依赖中的嵌套版本；
-- `Project source must use runtime helpers or the injected Less variable`：Less 改用 `.@{naive-cls-prefix}-*`，TypeScript selector 使用 `naiveSelector`，class token 使用 `naiveClassName`；
+- `Project source must use runtime helpers or the injected Less variable`：TypeScript selector 使用 `naiveSelector`，class token 使用 `naiveClassName`。样式按报错中标注的语言处理：`Less` 直接改用 `.@{naive-cls-prefix}-*`；`plain CSS cannot interpolate` / `SCSS` 表示该样式块没有运行 Less，给 `<style>` 加 `lang="less"`（独立文件改为 `.less`）后再使用该变量；
+- `Less interpolation in a non-Less context`：`@{naive-cls-prefix}` 出现在未启用 Less 的样式块或文件中，不会生效；按上一条改为 `lang="less"`。
 - `dist is stale`：先检查源码与已提交产物差异，确认后执行 `yarn build` 和 `yarn check:dist`；
 - 本地 package 更新后行为没变化：核对版本号，并按“升级与缓存”处理 Yarn 1 缓存。
 

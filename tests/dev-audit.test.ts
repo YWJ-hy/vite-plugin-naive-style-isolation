@@ -165,4 +165,22 @@ describe("development source audit", () => {
     write("src/App.vue", safe);
     expect(() => transform(".n-global { color: red; }", id)).not.toThrow();
   });
+
+  it("rejects the Less variable in a plain CSS style block instead of passing a fix that silently drops styles", async () => {
+    const brokenFix = ".batch-details-header :deep(.@{naive-cls-prefix}-tabs) {\n  flex: 1;\n}";
+    write("src/Batch.vue", `<template><div class="batch-details-header" /></template>\n<style scoped>\n${brokenFix}</style>`);
+    const dev = await start();
+    const plugin = dev.config.plugins.find(p => p.name === "vite-plugin-naive-style-isolation") as Plugin;
+    const transform = plugin.transform as (code: string, id: string) => unknown;
+    const id = `${path.join(root, "src/Batch.vue")}?vue&type=style&index=0&scoped=true&lang.css`;
+
+    // Plain CSS passes "@{...}" through, so without this check the audit would
+    // pass and the build would ship a selector that matches nothing.
+    expect(() => transform(".batch-details-header :deep(.@{naive-cls-prefix}-tabs) { flex: 1; }", id)).toThrow(
+      /src\/Batch\.vue:3 \(Less interpolation in a non-Less context: .*add lang="less" to this <style> tag/,
+    );
+
+    write("src/Batch.vue", `<template><div class="batch-details-header" /></template>\n<style scoped lang="less">\n${brokenFix}</style>`);
+    expect(() => transform(".n-v2-44-1-tabs { flex: 1; }", `${path.join(root, "src/Batch.vue")}?vue&type=style&index=0&scoped=true&lang.less`)).not.toThrow();
+  });
 });
