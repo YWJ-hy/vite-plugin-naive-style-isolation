@@ -446,10 +446,30 @@ yarn naive-style-isolation audit --namespace example-app --report artifacts/naiv
 `doctor` 是只读诊断，不修改文件。它检查：
 
 - Vite 配置是否调用插件并使用指定 namespace；
-- 每个包含根 ConfigProvider 的 `App.vue` 是否接入 package runtime；
+- 根 ConfigProvider 是否接入 package runtime（规则见下文）；
 - 是否存在多个已安装的 Naive UI runtime。
 
 检查失败时命令返回非零退出码，可用于首次接入检查。
+
+根 ConfigProvider 的检查使用 Vue SFC 与脚本 AST，不按文件名或字面量猜测。它扫描 `src` 下的生产源码（排除测试文件和 `.d.ts`），并把以下位置视为根 ConfigProvider：
+
+- 任意 `.vue` 文件模板的第一个元素是 `<n-config-provider>` 或 `<NConfigProvider>`；
+- 任意 `.vue` 文件模板的第一个元素通过 `v-bind` 绑定了 runtime props，例如组件库二次封装的 `<CConfigProvider v-bind="configProviderProps">`；
+- `App.vue` 的模板第一个元素。它既不是 `<n-config-provider>` 也没有绑定 runtime props 时，按未接入处理。
+
+`v-bind` 的值必须是 `withNaiveConfigProviderProps(...)` 的直接调用（如 `v-bind="withNaiveConfigProviderProps()"`），或由它直接初始化的常量（如 `const configProviderProps = withNaiveConfigProviderProps(computed(...))`），且该 helper 必须从 `vite-plugin-naive-style-isolation/runtime` 导入。嵌在对象展开或其它表达式中的调用不被认可，因为展开 `computed` 结果会丢失响应式，并可能静默覆盖 `clsPrefix` 或 `namespace`。
+
+封装组件本身不需要感知本 package，只要它把收到的 props 透传给内部的 `<n-config-provider>` 即可。例如封装组件设置 `inheritAttrs: false` 并用 `mergeProps(attrs, props, ...)` 渲染 Naive UI 的 `NConfigProvider`。此时应把 `withNaiveConfigProviderProps()` 的结果通过 `v-bind` 绑定到封装组件上，而不是绑定到它内部的 `<n-config-provider>`。
+
+在没有 SFC 根 Provider 的情况下（例如 `main.ts` 用 `h(NConfigProvider, withNaiveConfigProviderProps(), ...)` 包裹根组件），只要某个脚本中有 `withNaiveConfigProviderProps` 的直接调用或由它初始化的常量，即视为已接入；这不会抵消某个 SFC 根 Provider 未接入的结论。
+
+检查失败时按原因区分输出：
+
+- `no root ConfigProvider found`：`src` 下没有任何文件满足上述条件；
+- `root <n-config-provider> is not connected`：找到了 `<n-config-provider>` 根元素，但没有绑定 runtime props；
+- `the App.vue root element is neither ...`：`App.vue` 的根元素既不是 `<n-config-provider>`，也没有绑定 runtime props。
+
+`doctor` 不执行消费项目代码，也不解析封装组件的内部实现，因此只能证明 runtime props 被绑定到了根元素，不能证明封装组件确实把它们转发给了 Naive UI。封装组件的转发行为应由组件库自身保证。
 
 ### migrate 做什么
 
@@ -596,7 +616,8 @@ Yarn 1 可能在版本号不变时继续使用旧 `file:` 缓存。若安装内�
 
 - `namespace must be one CSS class token`：去掉点号、空格和不稳定的环境后缀，改用项目唯一 class；
 - `missing installed peer dependency`：在消费项目声明缺少的 peer 并重新安装，不要写入 package 内部；
-- `root ConfigProvider is not connected`：检查每个 `App.vue` 是否导入 runtime 并绑定合并后的 props；
+- `no root ConfigProvider found`：确认 `src` 下存在模板第一个元素为 `<n-config-provider>`（或绑定 runtime props 的封装组件）的 SFC，或在脚本中调用 `withNaiveConfigProviderProps`；
+- `root <n-config-provider> is not connected` / `the App.vue root element is neither ...`：在根元素上绑定 `withNaiveConfigProviderProps()` 的结果，见「doctor 做什么」；
 - `multiple Naive UI runtimes`：统一依赖 resolution，删除生产依赖中的嵌套版本；
 - `Project source must use runtime helpers or the injected Less variable`：Less 改用 `.@{naive-cls-prefix}-*`，TypeScript selector 使用 `naiveSelector`，class token 使用 `naiveClassName`；
 - `dist is stale`：先检查源码与已提交产物差异，确认后执行 `yarn build` 和 `yarn check:dist`；

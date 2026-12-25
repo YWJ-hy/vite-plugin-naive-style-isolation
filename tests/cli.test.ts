@@ -72,6 +72,45 @@ describe("CLI public interface", () => {
     expect(output).toContain("naive-ui 2.44.1");
   });
 
+  it("accepts a wrapper root provider and PascalCase providers", () => {
+    write(
+      "src/App.vue",
+      `<template>\n  <CConfigProvider id="fixture-app" :class="NAIVE_ROOT_CLASS" v-bind="configProviderProps">\n    <n-message-provider v-bind="messageProviderProps"><router-view /></n-message-provider>\n  </CConfigProvider>\n</template>\n<script setup lang="ts">\nimport { computed } from "vue";\nimport { CConfigProvider } from "cnhis-design-vue";\nimport {\n  NAIVE_ROOT_CLASS,\n  withNaiveConfigProviderProps,\n  withNaiveMessageProviderProps,\n} from "vite-plugin-naive-style-isolation/runtime";\n\nconst configProviderProps = withNaiveConfigProviderProps(\n  computed(() => ({ themeOverrides: {} })),\n);\nconst messageProviderProps = withNaiveMessageProviderProps({ max: 5 });\n</script>\n`,
+    );
+    expect(run("doctor", "--namespace", namespace)).toContain("doctor: compatible");
+
+    write(
+      "src/App.vue",
+      `<template>\n  <NConfigProvider v-bind="withNaiveConfigProviderProps()"><router-view /></NConfigProvider>\n</template>\n<script setup lang="ts">\nimport { withNaiveConfigProviderProps } from "vite-plugin-naive-style-isolation/runtime";\n</script>\n`,
+    );
+    expect(run("doctor", "--namespace", namespace)).toContain("doctor: compatible");
+  });
+
+  it("distinguishes a missing root provider from a disconnected one", () => {
+    fs.rmSync(path.join(fixtureRoot, "src/App.vue"));
+    const missing = spawnSync(
+      process.execPath,
+      [cliPath, "doctor", "--namespace", namespace, "--root", fixtureRoot],
+      { encoding: "utf8" },
+    );
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain("no root ConfigProvider found under src");
+    expect(missing.stderr).not.toContain("is not connected to the package runtime");
+
+    write(
+      "src/App.vue",
+      `<template>\n  <n-config-provider namespace="${namespace}" :cls-prefix="legacyPrefix">\n    <router-view />\n  </n-config-provider>\n</template>\n<script setup lang="ts">\nconst legacyPrefix = "n";\n</script>\n`,
+    );
+    const disconnected = spawnSync(
+      process.execPath,
+      [cliPath, "doctor", "--namespace", namespace, "--root", fixtureRoot],
+      { encoding: "utf8" },
+    );
+    expect(disconnected.status).toBe(1);
+    expect(disconnected.stderr).toContain("src/App.vue: root <n-config-provider> is not connected");
+    expect(disconnected.stderr).not.toContain("no root ConfigProvider found");
+  });
+
   it("reports missing peers and multiple installed runtimes", () => {
     run("migrate", "--namespace", namespace, "--write");
     fs.rmSync(path.join(fixtureRoot, "node_modules/vue"), { recursive: true, force: true });
